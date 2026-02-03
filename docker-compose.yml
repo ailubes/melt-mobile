@@ -1,0 +1,99 @@
+
+services:
+  # PostgreSQL Database Service
+  melt-postgres:
+    image: postgres:15-alpine
+    container_name: melt-postgres
+    restart: unless-stopped
+    env_file:
+      - ./melt-server/.env.docker
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-melt_db}
+      POSTGRES_USER: ${POSTGRES_USER:-melt_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-melt_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - melt-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-melt_user} -d ${POSTGRES_DB:-melt_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - melt-network
+
+  # Redis Service
+  melt-redis:
+    image: redis:7-alpine
+    container_name: melt-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - melt-redis-data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - melt-network
+
+  # API Server Service
+  melt-api:
+    build:
+      context: ./melt-server
+      dockerfile: Dockerfile
+    container_name: melt-api
+    restart: unless-stopped
+    env_file:
+      - ./melt-server/.env.docker
+    environment:
+      # Override DATABASE_URL to use the postgres service hostname
+      DATABASE_URL: postgresql://${POSTGRES_USER:-melt_user}:${POSTGRES_PASSWORD:-melt_password}@melt-postgres:5432/${POSTGRES_DB:-melt_db}?schema=public
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3000
+    ports:
+      - "3003:3000"
+    volumes:
+      - melt-uploads:/app/uploads
+    depends_on:
+      melt-postgres:
+        condition: service_healthy
+      melt-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - melt-network
+    # Run prisma migrate deploy before starting the server
+    command: >
+      sh -c "
+        echo 'Waiting for database to be ready...' &&
+        npx prisma migrate deploy &&
+        echo 'Starting API server...' &&
+        node dist/index.js
+      "
+
+# Named Volumes
+volumes:
+  melt-postgres-data:
+    name: melt-postgres-data
+  melt-redis-data:
+    name: melt-redis-data
+  melt-uploads:
+    name: melt-uploads
+
+# Networks
+networks:
+  melt-network:
+    name: melt-network
+    driver: bridge

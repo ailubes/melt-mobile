@@ -1,0 +1,65 @@
+# Extends the base docker-compose.yml with development tools and overrides
+# Usage: docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+services:
+  # pgAdmin Service for database management
+  melt-pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: melt-pgadmin
+    restart: unless-stopped
+    env_file:
+      - ./melt-server/.env.docker
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    volumes:
+      - melt-pgadmin-data:/var/lib/pgadmin
+      - ./melt-server/docker/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    depends_on:
+      - melt-postgres
+    networks:
+      - melt-network
+
+  # Development overrides for melt-api
+  melt-api:
+    build:
+      target: builder
+    environment:
+      NODE_ENV: development
+    volumes:
+      # Mount source code for hot-reloading
+      - ./melt-server/src:/app/src:ro
+      # Mount prisma folder for development
+      - ./melt-server/prisma:/app/prisma:ro
+      # Keep uploads volume
+      - melt-uploads:/app/uploads
+    # Override command to run in development mode with hot-reload
+    command: >
+      sh -c "
+        echo 'Waiting for database to be ready...' &&
+        npx prisma migrate deploy &&
+        echo 'Starting API server in development mode...' &&
+        npm run dev
+      "
+
+  # Development overrides for melt-postgres
+  melt-postgres:
+    # Enable verbose logging with log_statement=all
+    command: >
+      postgres
+      -c log_statement=all
+      -c log_destination=stderr
+
+# Additional volumes for development
+volumes:
+  melt-pgadmin-data:
+    name: melt-pgadmin-data
+
+# Networks (must be defined to extend base)
+networks:
+  melt-network:
+    name: melt-network
+    driver: bridge
